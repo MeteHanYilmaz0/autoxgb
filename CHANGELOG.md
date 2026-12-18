@@ -19,6 +19,8 @@ package and the command stay `autoxgb`.
   experiments as interrupted. Stop the old server before upgrading.
 
 ### Added
+- `profile_dataset` reports date ranges, unparseable counts and 75th/80th percentile
+  timestamps for likely time columns (#144).
 - The governed MCP tool `list_governed_experiments` now shows each experiment's
   holdout state, completed fits and fit attempts in its results and output schema.
 

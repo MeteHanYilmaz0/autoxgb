@@ -198,6 +198,122 @@ def test_full_tool_flow(tmp_path, credit_csv):
     anyio.run(run)
 
 
+def test_profile_time_columns(tmp_path):
+    # Late invalid entries exercise the whole column, not just the detection sample.
+    days = [f"2024-01-{day:02}" for day in range(21, 0, -1)]
+    dated = tmp_path / "dated.csv"
+    pd.DataFrame({"event_date": [*days, "invalid", None], "event_year": [2024] * 23}).to_csv(
+        dated, index=False
+    )
+    undated = tmp_path / "undated.csv"
+    pd.DataFrame({"counter": [1, 2], "label": ["a", "b"]}).to_csv(undated, index=False)
+
+    async def run():
+        async with in_memory_client(create_server(Workspace(tmp_path / "ws"))) as client:
+
+            async def profile(path):
+                return _payload(await client.call_tool("profile_dataset", {"path": str(path)}))
+
+            dated_profile = await profile(dated)
+            assert dated_profile["likely_time_columns"] == ["event_date", "event_year"]
+            year_start = "2024-01-01T00:00:00"
+            assert dated_profile["time_column_stats"] == {
+                "event_date": {
+                    "min": year_start,
+                    "max": "2024-01-21T00:00:00",
+                    "p75": "2024-01-16T00:00:00",
+                    "p80": "2024-01-17T00:00:00",
+                    "unparseable_count": 2,
+                },
+                "event_year": {
+                    "min": year_start,
+                    "max": year_start,
+                    "p75": year_start,
+                    "p80": year_start,
+                    "unparseable_count": 0,
+                },
+            }
+            plain = await profile(undated)
+            assert plain["likely_time_columns"] == []
+            assert plain["time_column_stats"] == {}
+
+    anyio.run(run)
+
+
+def test_profile_integer_dates_and_mixed_offsets(tmp_path):
+    csv = tmp_path / "timestamps.csv"
+    pd.DataFrame(
+        {
+            "compact_date": [20240101, 20240230],
+            "invalid_date": [20240230, 20240231],
+            "unix_time": [1704067200, 1704153600],
+            "zoned_time": ["2024-01-01T10:00:00+02:00", "2024-01-01T04:00:00-05:00"],
+        }
+    ).to_csv(csv, index=False)
+    stats = Workspace(tmp_path / "ws").profile_dataset(csv)["time_column_stats"]
+    assert stats["compact_date"]["min"] == "2024-01-01T00:00:00"
+    assert stats["compact_date"]["unparseable_count"] == 1
+    assert stats["invalid_date"] == dict.fromkeys(["min", "max", "p75", "p80"]) | {
+        "unparseable_count": 2
+    }
+    assert stats["unix_time"]["p80"] == "2024-01-01T19:12:00"
+    assert stats["zoned_time"]["min"] == "2024-01-01T08:00:00+00:00"
+    assert stats["zoned_time"]["max"] == "2024-01-01T09:00:00+00:00"
+
+
+def test_profile_rejects_time_without_explicit_year(tmp_path):
+    csv = tmp_path / "relative.csv"
+    pd.DataFrame(
+        {
+            "event_time": ["08:15", "12:30"],
+            "relative_date": ["today", "now"],
+            "offset_time": ["08:15 UTC+0200", "12:30:00.2024"],
+            "partial_date": ["08:15 2024", "12:30 Jan 2024"],
+        }
+    ).to_csv(csv, index=False)
+    profile = Workspace(tmp_path / "ws").profile_dataset(csv)
+    assert set(profile["likely_time_columns"]) == {
+        "event_time",
+        "relative_date",
+        "offset_time",
+        "partial_date",
+    }
+    for name in profile["likely_time_columns"]:
+        assert profile["time_column_stats"][name] == {
+            "min": None,
+            "max": None,
+            "p75": None,
+            "p80": None,
+            "unparseable_count": 2,
+        }
+
+
+def test_profile_accepts_dates_after_clock_time(tmp_path):
+    csv = tmp_path / "clock_first.csv"
+    pd.DataFrame(
+        {"event_time": ["08:15 2024-01-01", "09:30 Jan-2024-13", "12:30:45 31 Dec 2024"]}
+    ).to_csv(csv, index=False)
+    profile = Workspace(tmp_path / "ws").profile_dataset(csv)
+    assert profile["likely_time_columns"] == ["event_time"]
+    stats = profile["time_column_stats"]["event_time"]
+    assert stats["min"] == "2024-01-01T08:15:00"
+    assert stats["max"] == "2024-12-31T12:30:45"
+    assert stats["unparseable_count"] == 0
+
+
+def test_profile_interpolates_across_wide_date_range(tmp_path):
+    csv = tmp_path / "wide.csv"
+    pd.DataFrame({"event_date": ["2200-01-01", "1700-01-01"]}).to_csv(csv, index=False)
+    stats = Workspace(tmp_path / "ws").profile_dataset(csv)["time_column_stats"]["event_date"]
+    assert stats == {
+        "min": "1700-01-01T00:00:00",
+        "max": "2200-01-01T00:00:00",
+        "p75": "2074-12-31T18:00:00",
+        "p80": "2099-12-31T19:12:00",
+        "unparseable_count": 0,
+    }
+
+
 def test_bad_path_is_tool_error(tmp_path):
     server = create_server(Workspace(tmp_path / "ws"))
 

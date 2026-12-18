@@ -121,6 +121,7 @@ class Workspace:
                 }
             )
 
+        time_columns = [c for c in df.columns if c != target and _looks_like_time(df[c], c)]
         out: dict[str, Any] = {
             "path": str(self.resolve_data_path(path)),
             "n_rows": int(len(df)),
@@ -133,9 +134,8 @@ class Workspace:
                 if isinstance(diag.get("correlations"), dict)
                 else []
             ),
-            "likely_time_columns": [
-                c for c in df.columns if c != target and _looks_like_time(df[c], c)
-            ],
+            "likely_time_columns": time_columns,
+            "time_column_stats": {c: _time_column_stats(df[c]) for c in time_columns},
         }
         if target is not None:
             y = df[target]
@@ -735,3 +735,55 @@ def _looks_like_time(series: pd.Series, name: str) -> bool:
         return False
     parsed = pd.to_datetime(sample, errors="coerce", format="mixed")
     return bool(parsed.notna().mean() > 0.8)
+
+
+def _time_column_stats(series: pd.Series) -> dict[str, Any]:
+    """Summarise the full column, including values missed by the detection sample."""
+    if pd.api.types.is_integer_dtype(series):
+        # Never let pandas silently interpret years and YYYYMMDD as epoch nanoseconds.
+        text = series.astype("string")
+        widths = text.str.len()
+        calendar = text.where(widths.isin([4, 8]))
+        parsed = pd.to_datetime(calendar, format="mixed", errors="coerce")
+        epoch = widths.isin([9, 10])
+        parsed.loc[epoch] = pd.to_datetime(series[epoch], unit="s", errors="coerce")
+    elif pd.api.types.is_datetime64_any_dtype(series):
+        parsed = series
+    else:
+        # Do not let the parser fill in today's date for times or relative strings.
+        # Ignore clock fragments, fractions and offsets when looking for a year.
+        text = series.astype("string")
+        month = r"(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
+        clock = (
+            r"(?i)(?<![0-9])(?:[0-9]{1,2}:[0-9]{2}(?::[0-9]{2})?(?:[.,][0-9]+)?"
+            r"(?:[ 	]*(?:am|pm)\b)?|[0-9]{1,2}[ 	]*(?:am|pm)\b)"
+            rf"(?:[ 	]*(?:(?!{month}[ 	]*[+-])[A-Z]{{1,5}}[ 	]*)?"
+            r"[+-][0-9]{2}(?::?[0-9]{2})?(?![0-9]))?"
+        )
+        date_part = text.str.replace(clock, "", regex=True)
+        compact = date_part.str.contains(r"(?<![0-9])[0-9]{8}(?![0-9])", na=False)
+        has_year = compact | date_part.str.contains(r"(?<![0-9])[0-9]{4}(?![0-9])", na=False)
+        # A clock plus a year or year-month can still make pandas use today's day.
+        numbers = date_part.str.count(r"(?<![0-9])[0-9]{1,2}(?![0-9])")
+        named_month = date_part.str.contains(rf"(?i)\b{month}\b", na=False)
+        complete = compact | numbers.ge(2) | (named_month & numbers.ge(1))
+        text = text.where(has_year & (date_part.eq(text) | complete))
+        parsed = pd.to_datetime(text, format="mixed", errors="coerce")
+        if not pd.api.types.is_datetime64_any_dtype(parsed):
+            # Mixed offsets cannot be ordered together with naive timestamps.
+            parsed = pd.to_datetime(text, format="mixed", errors="coerce", utc=True)
+
+    valid = parsed.dropna().sort_values()
+    stats: dict[str, Any] = dict.fromkeys(("min", "max", "p75", "p80"))
+    if not valid.empty:
+        ticks = valid.astype("int64").to_numpy()
+        for key, percentile in (("p75", 75), ("p80", 80)):
+            index, remainder = divmod((len(ticks) - 1) * percentile, 100)
+            value = int(ticks[index])
+            if remainder:
+                # A date range can exceed int64 even when both endpoints fit.
+                value += (int(ticks[index + 1]) - value) * remainder // 100
+            stats[key] = pd.Timestamp(value, unit=valid.dt.unit, tz=valid.dt.tz)
+        stats.update(min=valid.iloc[0], max=valid.iloc[-1])
+    stats["unparseable_count"] = len(series) - len(valid)
+    return stats
