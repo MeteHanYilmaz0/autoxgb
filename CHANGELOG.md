@@ -19,6 +19,8 @@ package and the command stay `autoxgb`.
   experiments as interrupted. Stop the old server before upgrading.
 
 ### Added
+- A Lean model checks the arithmetic of row-based time-series splits; CI compares
+  its folds against the Python splitter (#158).
 - Governed experiment ledgers record each Optuna trial's sampled parameters, objective
   value and state; experiment reports include finite completed trial score summaries (#128).
 - `profile_dataset` reports date ranges, unparseable counts and 75th/80th percentile
