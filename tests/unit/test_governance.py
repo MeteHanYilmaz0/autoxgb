@@ -812,3 +812,66 @@ def test_governed_group_options_require_valid_columns_and_a_window(
     with pytest.raises(GovernanceError, match="binary classification"):
         exp.fit(evaluation_only_columns=["region"], metric="rmse")
     assert exp.report()["counts"]["fit_attempts"] == 0
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_governed_entity_overlap(tmp_path, strict):
+    df = credit_frame().drop(columns=LEAKS)
+    # One distinct account per development row; two distinct non-missing IDs
+    # in the bounded holdout, of which one also appeared before the boundary.
+    df["account"] = [f"dev-{i}" for i in range(len(df))]
+    df.loc[334:339, "account"] = ["dev-0", "new", "new", "new", None, "dev-0"]
+    df.loc[340:, "account"] = "dev-1"  # rows after the end do not participate
+    data = tmp_path / "panel.csv"
+    df.to_csv(data, index=False)
+    ws = Workspace(tmp_path / "ws")
+    exp = GovernedExperiment.start(
+        data,
+        "default",
+        time_column="application_date",
+        entity_column="account",
+        entity_disjoint=strict,
+        holdout_start="2019-12-01",
+        holdout_end="2019-12-06",
+        workspace=ws,
+    )
+    exp = GovernedExperiment(exp.experiment_id, ws)
+    summary = exp.report()["holdout"]["entity_overlap"]
+    assert summary["overlap_count"] == 1
+    assert summary["holdout_entities"] == 2
+    assert summary["share"] == 0.5
+    (finding,) = (f for f in exp.check_leakage().findings if f.code == "entity_overlap")
+    assert finding.severity == ("error" if strict else "warning")
+    if strict:
+        assert "account" not in exp.check_leakage().columns_to_drop
+        with pytest.raises(LeakageError):
+            exp.fit(n_trials=1, acknowledged={"account": "known population"})
+        assert exp.ledger.counts()["fit_blocked"] == 1
+    else:
+        fit = exp.fit(n_trials=1, n_splits=2)
+        assert "account" not in fit["features"]
+        card = exp.model_card(fit["model_id"])
+        assert "not feature similarity" in card["markdown"]
+        assert card["inventory"]["governance"]["holdout"]["entity_overlap"] == summary
+    assert exp.report()["counts"]["holdout_evaluations"] == 0
+
+
+@pytest.mark.parametrize("ids, expected_share", [(["new", "new"], 0.0), ([None, None], None)])
+def test_governed_no_known_entity_overlap(tmp_path, ids, expected_share):
+    df = credit_frame(20)
+    df["account"] = ["old"] * 18 + ids
+    data = tmp_path / "panel.csv"
+    df.to_csv(data, index=False)
+    exp = GovernedExperiment.start(
+        data,
+        "default",
+        time_column="application_date",
+        holdout_start="2019-01-19",
+        entity_column="account",
+        entity_disjoint=True,
+        workspace=Workspace(tmp_path / "ws"),
+    )
+    overlap = exp.report()["holdout"]["entity_overlap"]
+    assert overlap["overlap_count"] == 0
+    assert overlap["share"] == expected_share
+    assert not any(f.code == "entity_overlap" for f in exp.check_leakage().findings)

@@ -85,6 +85,20 @@ Time-ordered data must declare its OOT window up front: `start` with a
 without a time column can be governed too. There is then no OOT holdout, and
 the report and card say so.
 
+For time-ordered data, declare an `entity_column` at start to measure exact ID
+overlap between development and the sealed OOT window (respecting `holdout_end`,
+if set). The count and share use distinct nonmissing IDs, not rows, with the
+share measured against the distinct nonmissing OOT IDs (`null` if there are none).
+This is an ID-only check, not a comparison of feature similarity, and does not
+evaluate holdout labels. The report and card include this summary while sealed
+as well as after unseal. Shared entities produce a warning by default; if the
+intended use requires new entities only, set `entity_disjoint=True` to block fits
+when there is overlap. A strict overlap cannot be acknowledged or resolved by
+dropping the ID column. Start a new experiment with an entity-disjoint holdout.
+The declared entity ID is excluded from features and Workspace's existing
+group-aware time-series training purges overlapping entities in internal
+development folds; development IDs must be present for training.
+
 ### MCP
 
 ```bash
@@ -97,11 +111,11 @@ claude mcp add autoxgb-governed -e AUTOXGB_HOME="$HOME/.autoxgb" -- \
 
 | Tool | What it does |
 | --- | --- |
-| `start_experiment(path, target, time_column?, holdout_start?, holdout_end?, id_columns?, name?)` | Declare the experiment and seal the OOT window |
+| `start_experiment(path, target, time_column?, holdout_start?, holdout_end?, id_columns?, name?, entity_column?, entity_disjoint?)` | Declare the experiment and seal the OOT window |
 | `list_governed_experiments()` | Experiment declarations with `holdout_state` (sealed, unsealed or null for no holdout), `ledger_intact` (false if missing, empty, or corrupted), `fits` and `fit_attempts` (including blocked and failed fits) |
-| `check_leakage(experiment_id, drop_columns?, evaluation_only_columns?)` | Findings on the development rows; recorded |
+| `check_leakage(experiment_id, drop_columns?, evaluation_only_columns?)` | Findings on development rows and declared OOT entity ID overlap; recorded |
 | `fit(experiment_id, n_trials?, drop_columns?, acknowledged?, n_splits?, gap?, metric?, template?, calibration?, monotone_constraints?, evaluation_only_columns?, min_group_size?)` | Leakage check, then a fit on development rows; recorded. Synchronous for now |
-| `experiment_report(experiment_id)` | Counts, each fit's features and development metrics, holdout state |
+| `experiment_report(experiment_id)` | Counts, each fit's features and development metrics, holdout state and declared entity overlap |
 | `unseal_holdout(experiment_id, model_id, reason)` | The single unseal; returns OOT metrics |
 | `model_card(experiment_id, model_id, intended_use?, limitations?)` | Card and inventory record with the governance section |
 
@@ -155,7 +169,7 @@ aggregates. A missing table is no evidence of fairness.
 
 | Code | Meaning | Typical next action |
 | --- | --- | --- |
-| `LEAKAGE_DETECTED` | A fit was blocked; `details.findings` lists the errors | Refit with `drop_columns=details.columns_to_drop`, or `acknowledged={column: reason}` |
+| `LEAKAGE_DETECTED` | A fit was blocked; `details.findings` lists the errors | For feature errors, refit with `drop_columns=details.columns_to_drop`, or `acknowledged={column: reason}`. For strict entity overlap, use an entity-disjoint holdout in a new experiment |
 | `FIT_FAILED` | Training failed on fit `details.fit`. `error.message` gives the exception type and reason. | The attempt was counted. Check `experiment_report` and correct the cause before retrying. |
 | `HOLDOUT_REQUIRED` | Time-ordered data without an OOT window | Pass `holdout_start` |
 | `HOLDOUT_SEALED` | Evaluation on the holdout before the unseal, inside the experiment or by scoring a governed model on labelled rows from its window | Compare on development metrics; score rows outside the window; unseal once |

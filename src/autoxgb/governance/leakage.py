@@ -87,6 +87,7 @@ class LeakageReport:
     time_column: str | None
     n_rows: int
     findings: list[LeakageFinding]
+    checks_run: tuple[str, ...] = CHECKS
 
     @property
     def errors(self) -> list[LeakageFinding]:
@@ -103,8 +104,8 @@ class LeakageReport:
 
     @property
     def columns_to_drop(self) -> list[str]:
-        """Columns behind error findings, in first-seen order."""
-        return list(dict.fromkeys(f.column for f in self.errors))
+        """Columns to remove for feature errors, not for an entity-disjointness violation."""
+        return list(dict.fromkeys(f.column for f in self.errors if f.code != "entity_overlap"))
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -116,7 +117,7 @@ class LeakageReport:
             "n_warnings": len(self.warnings),
             "columns_to_drop": self.columns_to_drop,
             "findings": [f.to_dict() for f in self.findings],
-            "checks_run": list(CHECKS),
+            "checks_run": list(self.checks_run),
             "limitations": LIMITATIONS,
         }
 
@@ -131,14 +132,18 @@ class LeakageError(GovernanceError):
     code = "LEAKAGE_DETECTED"
 
     def __init__(self, report: LeakageReport) -> None:
-        cols = ", ".join(report.columns_to_drop)
+        cols = ", ".join(dict.fromkeys(f.column for f in report.errors))
         super().__init__(
             f"Leakage check found {len(report.errors)} blocking issue(s) in: {cols}",
             details=report.to_dict(),
-            next_actions=[
-                f"Refit with drop_columns={report.columns_to_drop!r}",
-                "Or, if a finding is a false positive, refit with acknowledged={column: reason}",
-            ],
+            next_actions=(
+                ["Use an entity-disjoint holdout in a new experiment"]
+                if any(f.code == "entity_overlap" for f in report.errors)
+                else [
+                    f"Refit with drop_columns={report.columns_to_drop!r}",
+                    "Or, if a finding is a false positive, refit with acknowledged={column: reason}",
+                ]
+            ),
         )
         self.report = report
 

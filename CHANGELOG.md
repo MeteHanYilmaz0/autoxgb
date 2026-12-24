@@ -22,6 +22,8 @@ package and the command stay `autoxgb`.
 - Unused Studio chat endpoint `/api/chat` and WebSocket endpoint `/ws` (#14).
 
 ### Added
+- Governed experiments can report distinct entity-ID overlap across the out-of-time
+  boundary, or block a fit when `entity_disjoint=True` (#127).
 - The scikit-learn estimators, MCP `train_model` and Studio now support purged k-fold
   tuning with `cv`, `label_horizon` and `embargo`. Walk-forward remains the default
   for time-ordered data (#69).
